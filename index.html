@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>支出カテゴリ 円グラフ トラッカー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .pie-slice { cursor: pointer; transition: opacity .2s; }
+  .pie-slice:hover { opacity: 0.8; }
+  #tooltip { pointer-events: none; }
+</style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+
+<header class="bg-emerald-700 text-white px-6 py-4 shadow" role="banner">
+  <h1 class="text-xl font-bold">支出カテゴリ 円グラフ トラッカー</h1>
+  <p class="text-emerald-200 text-sm mt-0.5">月次支出を10カテゴリで管理・SVG円グラフで可視化</p>
+</header>
+
+<main class="max-w-5xl mx-auto p-4">
+
+  <!-- Month selector -->
+  <div class="flex items-center gap-3 mb-4">
+    <label class="text-sm font-semibold text-gray-600" for="month-select">対象月:</label>
+    <input type="month" id="month-select" class="border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+      aria-label="対象月">
+    <button id="copy-prev-btn" class="text-xs bg-gray-200 hover:bg-gray-300 px-3 py-1.5 rounded text-gray-600 transition"
+      aria-label="前月データをコピー">前月データをコピー</button>
+    <button id="save-btn" class="bg-emerald-600 text-white px-4 py-1.5 rounded text-sm font-semibold hover:bg-emerald-700 transition"
+      aria-label="保存">保存</button>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+
+    <!-- Input table -->
+    <section class="bg-white rounded-xl shadow p-5" aria-label="支出入力">
+      <h2 class="text-base font-bold text-gray-700 mb-3">支出・予算 入力</h2>
+      <table class="w-full text-sm" role="grid">
+        <thead>
+          <tr class="text-xs text-gray-500 border-b">
+            <th class="pb-2 text-left">カテゴリ</th>
+            <th class="pb-2 text-right">今月支出(円)</th>
+            <th class="pb-2 text-right">予算(円)</th>
+            <th class="pb-2 text-right">前月比</th>
+          </tr>
+        </thead>
+        <tbody id="category-table"></tbody>
+        <tfoot>
+          <tr class="border-t font-bold text-sm">
+            <td class="pt-2">合計</td>
+            <td class="pt-2 text-right" id="total-spend">-</td>
+            <td class="pt-2 text-right" id="total-budget">-</td>
+            <td class="pt-2 text-right" id="total-diff">-</td>
+          </tr>
+        </tfoot>
+      </table>
+    </section>
+
+    <!-- Chart -->
+    <section class="bg-white rounded-xl shadow p-5 flex flex-col items-center" aria-label="円グラフ">
+      <h2 class="text-base font-bold text-gray-700 mb-3 self-start">支出内訳</h2>
+      <svg id="pie-chart" width="260" height="260" role="img" aria-label="支出カテゴリ円グラフ"
+        class="overflow-visible">
+        <g id="pie-slices" transform="translate(130,130)"></g>
+      </svg>
+      <div id="tooltip" class="absolute bg-gray-800 text-white text-xs rounded px-2 py-1 hidden z-10"></div>
+      <!-- Legend -->
+      <div id="legend" class="grid grid-cols-2 gap-x-4 gap-y-1 mt-2 text-xs text-gray-600 w-full"></div>
+    </section>
+
+  </div>
+
+  <!-- Budget alert -->
+  <section id="alert-section" class="mt-4 hidden" aria-label="予算超過アラート">
+    <h2 class="text-sm font-bold text-red-600 mb-2">予算超過カテゴリ</h2>
+    <div id="alert-list" class="flex flex-wrap gap-2"></div>
+  </section>
+
+  <!-- Comparison -->
+  <section class="bg-white rounded-xl shadow p-5 mt-4" aria-label="前月比較">
+    <h2 class="text-base font-bold text-gray-700 mb-3">前月比較</h2>
+    <div id="comparison-bars" class="space-y-2"></div>
+  </section>
+
+</main>
+
+<script>
+const CATEGORIES = [
+  { key: 'food',    label: '食費',   color: '#f59e0b' },
+  { key: 'transit', label: '交通費', color: '#3b82f6' },
+  { key: 'housing', label: '住居費', color: '#8b5cf6' },
+  { key: 'utility', label: '光熱費', color: '#ef4444' },
+  { key: 'comm',    label: '通信費', color: '#06b6d4' },
+  { key: 'entert',  label: '娯楽費', color: '#f97316' },
+  { key: 'medical', label: '医療費', color: '#ec4899' },
+  { key: 'clothes', label: '衣服費', color: '#14b8a6' },
+  { key: 'edu',     label: '教育費', color: '#84cc16' },
+  { key: 'other',   label: 'その他', color: '#94a3b8' },
+];
+
+function ym(d) { return d.toISOString().slice(0,7); }
+function prevYm(m) {
+  const [y, mo] = m.split('-').map(Number);
+  return mo === 1 ? `${y-1}-12` : `${y}-${String(mo-1).padStart(2,'0')}`;
+}
+
+function loadData(month) {
+  const raw = localStorage.getItem('spending-' + month);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch(e) { return null; }
+}
+
+function saveData(month, data) {
+  localStorage.setItem('spending-' + month, JSON.stringify(data));
+}
+
+function getData(month) {
+  return loadData(month) || Object.fromEntries(CATEGORIES.map(c => [c.key, { spend: 0, budget: 0 }]));
+}
+
+// Build input table
+const monthSel = document.getElementById('month-select');
+const today = new Date();
+monthSel.value = ym(today);
+
+let currentData = {};
+
+function buildTable(month) {
+  const data = getData(month);
+  const prevMonth = prevYm(month);
+  const prevData = getData(prevMonth);
+  currentData = data;
+
+  const tbody = document.getElementById('category-table');
+  tbody.innerHTML = '';
+
+  CATEGORIES.forEach(cat => {
+    const d = data[cat.key];
+    const p = prevData[cat.key];
+    const diff = p && p.spend > 0
+      ? ((d.spend - p.spend) / p.spend * 100).toFixed(1)
+      : null;
+    const diffColor = diff === null ? 'text-gray-400' :
+      parseFloat(diff) > 0 ? 'text-red-500' : 'text-green-600';
+    const overBudget = d.budget > 0 && d.spend > d.budget;
+
+    const tr = document.createElement('tr');
+    tr.className = `border-b ${overBudget ? 'bg-red-50' : ''}`;
+    tr.innerHTML = `
+      <td class="py-1.5 flex items-center gap-1.5">
+        <span class="w-3 h-3 rounded-full inline-block flex-shrink-0" style="background:${cat.color}"></span>
+        <span class="${overBudget ? 'font-bold text-red-600' : ''}">${cat.label}</span>
+        ${overBudget ? '<span class="text-red-500 text-xs ml-1">超過</span>' : ''}
+      </td>
+      <td class="py-1.5 text-right">
+        <input type="number" min="0" step="100" value="${d.spend}"
+          class="w-24 border rounded px-2 py-0.5 text-right text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400"
+          data-key="${cat.key}" data-field="spend" aria-label="${cat.label}今月支出">
+      </td>
+      <td class="py-1.5 text-right">
+        <input type="number" min="0" step="100" value="${d.budget}"
+          class="w-24 border rounded px-2 py-0.5 text-right text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400"
+          data-key="${cat.key}" data-field="budget" aria-label="${cat.label}予算">
+      </td>
+      <td class="py-1.5 text-right ${diffColor} text-xs">
+        ${diff !== null ? (parseFloat(diff) >= 0 ? '+' : '') + diff + '%' : '-'}
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  updateAll();
+}
+
+function readInputs() {
+  const data = {};
+  document.querySelectorAll('input[data-key]').forEach(inp => {
+    const k = inp.dataset.key;
+    const f = inp.dataset.field;
+    if (!data[k]) data[k] = { spend: 0, budget: 0 };
+    data[k][f] = parseFloat(inp.value) || 0;
+  });
+  return data;
+}
+
+function updateAll() {
+  const month = monthSel.value;
+  const data = readInputs();
+  const prevData = getData(prevYm(month));
+
+  // Totals
+  let totSpend = 0, totBudget = 0;
+  CATEGORIES.forEach(c => { totSpend += data[c.key].spend; totBudget += data[c.key].budget; });
+  const prevTotal = CATEGORIES.reduce((s, c) => s + (prevData[c.key]?.spend || 0), 0);
+  const diffTotal = prevTotal > 0 ? ((totSpend - prevTotal) / prevTotal * 100).toFixed(1) : null;
+  document.getElementById('total-spend').textContent = totSpend.toLocaleString() + '円';
+  document.getElementById('total-budget').textContent = totBudget.toLocaleString() + '円';
+  document.getElementById('total-diff').textContent = diffTotal !== null
+    ? (parseFloat(diffTotal) >= 0 ? '+' : '') + diffTotal + '%' : '-';
+
+  drawPie(data, totSpend);
+  drawAlerts(data);
+  drawComparison(data, prevData);
+}
+
+// SVG Pie Chart
+function polarToXY(deg, r) {
+  const rad = (deg - 90) * Math.PI / 180;
+  return { x: r * Math.cos(rad), y: r * Math.sin(rad) };
+}
+
+function drawPie(data, total) {
+  const g = document.getElementById('pie-slices');
+  g.innerHTML = '';
+  const legend = document.getElementById('legend');
+  legend.innerHTML = '';
+
+  if (total <= 0) {
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    text.setAttribute('text-anchor', 'middle');
+    text.setAttribute('dy', '5');
+    text.setAttribute('fill', '#9ca3af');
+    text.setAttribute('font-size', '14');
+    text.textContent = '支出を入力してください';
+    g.appendChild(text);
+    return;
+  }
+
+  const R = 110;
+  let startDeg = 0;
+
+  CATEGORIES.forEach(cat => {
+    const spend = data[cat.key].spend;
+    if (spend <= 0) return;
+    const pct = spend / total;
+    const deg = pct * 360;
+    const endDeg = startDeg + deg;
+
+    const s = polarToXY(startDeg, R);
+    const e = polarToXY(endDeg, R);
+    const largeArc = deg > 180 ? 1 : 0;
+
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', `M 0 0 L ${s.x} ${s.y} A ${R} ${R} 0 ${largeArc} 1 ${e.x} ${e.y} Z`);
+    path.setAttribute('fill', cat.color);
+    path.setAttribute('class', 'pie-slice');
+    path.setAttribute('role', 'img');
+    path.setAttribute('aria-label', `${cat.label}: ${(pct*100).toFixed(1)}%`);
+
+    // Tooltip
+    path.addEventListener('mouseenter', ev => {
+      const tip = document.getElementById('tooltip');
+      tip.textContent = `${cat.label}: ${spend.toLocaleString()}円 (${(pct*100).toFixed(1)}%)`;
+      tip.classList.remove('hidden');
+    });
+    path.addEventListener('mousemove', ev => {
+      const tip = document.getElementById('tooltip');
+      tip.style.left = (ev.clientX + 12) + 'px';
+      tip.style.top  = (ev.clientY - 10) + 'px';
+    });
+    path.addEventListener('mouseleave', () => {
+      document.getElementById('tooltip').classList.add('hidden');
+    });
+
+    g.appendChild(path);
+
+    // Label on slice if pct > 5%
+    if (pct > 0.05) {
+      const mid = polarToXY(startDeg + deg / 2, R * 0.65);
+      const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      label.setAttribute('x', mid.x); label.setAttribute('y', mid.y + 4);
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('font-size', '10');
+      label.setAttribute('fill', '#fff');
+      label.setAttribute('font-weight', 'bold');
+      label.textContent = (pct * 100).toFixed(0) + '%';
+      g.appendChild(label);
+    }
+
+    startDeg = endDeg;
+
+    // Legend
+    const li = document.createElement('div');
+    li.className = 'flex items-center gap-1.5';
+    li.innerHTML = `<span class="w-3 h-3 rounded-full flex-shrink-0" style="background:${cat.color}"></span>
+      <span>${cat.label} ${(pct*100).toFixed(1)}%</span>`;
+    legend.appendChild(li);
+  });
+}
+
+function drawAlerts(data) {
+  const alerts = CATEGORIES.filter(c => data[c.key].budget > 0 && data[c.key].spend > data[c.key].budget);
+  const sec = document.getElementById('alert-section');
+  const list = document.getElementById('alert-list');
+  if (alerts.length === 0) { sec.classList.add('hidden'); return; }
+  sec.classList.remove('hidden');
+  list.innerHTML = '';
+  alerts.forEach(cat => {
+    const d = data[cat.key];
+    const over = d.spend - d.budget;
+    const pct = ((d.spend / d.budget - 1) * 100).toFixed(0);
+    const badge = document.createElement('span');
+    badge.className = 'bg-red-100 border border-red-300 text-red-700 rounded-full px-3 py-1 text-xs font-semibold';
+    badge.textContent = `${cat.label}: +${over.toLocaleString()}円 (${pct}%超)`;
+    list.appendChild(badge);
+  });
+}
+
+function drawComparison(data, prevData) {
+  const div = document.getElementById('comparison-bars');
+  div.innerHTML = '';
+  const max = Math.max(...CATEGORIES.map(c => Math.max(data[c.key].spend, prevData[c.key]?.spend || 0))) || 1;
+  CATEGORIES.forEach(cat => {
+    const cur = data[cat.key].spend;
+    const prev = prevData[cat.key]?.spend || 0;
+    const curW = (cur / max * 100).toFixed(1);
+    const prevW = (prev / max * 100).toFixed(1);
+    const diff = prev > 0 ? ((cur - prev) / prev * 100).toFixed(0) : null;
+    div.innerHTML += `
+      <div class="flex items-center gap-2 text-xs">
+        <span class="w-16 text-right text-gray-500 flex-shrink-0">${cat.label}</span>
+        <div class="flex-1 space-y-0.5">
+          <div class="flex items-center gap-1">
+            <div class="h-3 rounded" style="width:${curW}%;background:${cat.color}"></div>
+            <span class="text-gray-700">${cur.toLocaleString()}円</span>
+            ${diff !== null ? `<span class="${parseFloat(diff)>0?'text-red-500':'text-green-600'}">(${parseFloat(diff)>=0?'+':''}${diff}%)</span>` : ''}
+          </div>
+          <div class="flex items-center gap-1">
+            <div class="h-3 rounded opacity-40" style="width:${prevW}%;background:${cat.color}"></div>
+            <span class="text-gray-400">前月 ${prev.toLocaleString()}円</span>
+          </div>
+        </div>
+      </div>`;
+  });
+}
+
+// Events
+document.getElementById('save-btn').addEventListener('click', () => {
+  const month = monthSel.value;
+  const data = readInputs();
+  saveData(month, data);
+  const btn = document.getElementById('save-btn');
+  btn.textContent = '保存済み ✓';
+  setTimeout(() => btn.textContent = '保存', 1500);
+});
+
+document.getElementById('copy-prev-btn').addEventListener('click', () => {
+  const month = monthSel.value;
+  const prev = loadData(prevYm(month));
+  if (!prev) { alert('前月のデータがありません'); return; }
+  saveData(month, prev);
+  buildTable(month);
+});
+
+monthSel.addEventListener('change', () => buildTable(monthSel.value));
+
+document.addEventListener('input', e => {
+  if (e.target.dataset.key) updateAll();
+});
+
+// Tooltip position fix
+document.getElementById('tooltip').style.position = 'fixed';
+
+buildTable(monthSel.value);
+</script>
+</body>
+</html>
